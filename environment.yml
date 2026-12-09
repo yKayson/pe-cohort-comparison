@@ -1,0 +1,30 @@
+# Conda environment for the PE cohort-comparison analysis.
+#
+#   conda env create -f environment.yml
+#   conda activate pe-proteomics
+#   jupyter lab notebooks/PE_cohort_comparison.ipynb
+#
+# conda-forge is the only channel: it carries Python 3.14 builds of the whole
+# stack for both osx-arm64 and linux-64, and mixing it with Anaconda's
+# `defaults` channel is a common source of unsolvable environments.
+name: pe-proteomics
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.14
+
+  # Analysis
+  - numpy>=2.5
+  - pandas>=2.2
+  - scipy>=1.14
+  - statsmodels>=0.15      # first release with Python 3.14 builds; provides MixedLM
+  - openpyxl>=3.1          # .xlsx reader backend used by pandas
+
+  # Figures
+  - matplotlib-base>=3.9
+
+  # Notebook execution (ipykernel is required for VS Code notebooks)
+  - ipykernel
+  - jupyterlab
