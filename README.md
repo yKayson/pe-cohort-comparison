@@ -18,6 +18,7 @@ explain the discrepancy.
 ```
 pe-cohort-comparison/
 ├── README.md                          this file
+├── IMPLEMENTATION_PLAN.md             scope, pipeline, validation, risks
 ├── requirements.txt                   pip dependencies
 ├── environment.yml                    conda environment (Python 3.14)
 ├── LICENSE                            MIT (code only; see note on data licence below)
