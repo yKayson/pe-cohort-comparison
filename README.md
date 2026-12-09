@@ -21,30 +21,48 @@ pe-cohort-comparison/
 ├── requirements.txt                   pip dependencies
 ├── environment.yml                    conda environment (Python 3.14)
 ├── LICENSE                            MIT (code only; see note on data licence below)
-├── .gitignore                         excludes the downloaded data file
+├── .gitignore                         excludes data, results and the write-up
 │
-├── notebooks/
-│   └── PE_cohort_comparison.ipynb     the complete analysis, top to bottom
-│
-├── data/
-│   ├── README.md                      data provenance, licence, workbook layout
-│   └── (PE_proteomics.xlsx)           downloaded automatically on first run; not tracked
-│
-└── results/                           created by running the notebook (not tracked)
-    ├── figure1_cohort_scatter.png     PE effects, cohort vs cohort
-    ├── figure2_forest_plot.png        DISPLAY ITEM OF MERIT
-    └── per_protein_results.csv        all 1,116 proteins, both models
+└── notebooks/
+    └── PE_cohort_comparison.ipynb     the complete analysis, top to bottom
+```
+
+Running the notebook creates two further directories, neither of which is tracked:
+
+```
+data/     PE_proteomics.xlsx          downloaded from figshare on first run
+results/  figure1_cohort_scatter.png  PE effects, cohort vs cohort
+          figure2_forest_plot.png     DISPLAY ITEM OF MERIT
+          per_protein_results.csv     all 1,116 proteins, both models
 ```
 
 ## Data
 
-The dataset is public and downloads itself. No manual steps are required.
+The dataset is public and downloads itself. No manual steps are required, and nothing under
+`data/` is tracked in this repository.
 
 **Proteomic Models in Preeclampsia**, figshare, DOI
 [10.6084/m9.figshare.7962998](https://doi.org/10.6084/m9.figshare.7962998), licence CC BY 4.0.
-The notebook fetches `https://ndownloader.figshare.com/files/14826437` into `data/` the first
-time it runs and reuses the local copy thereafter. See [`data/README.md`](data/README.md) for
-the workbook layout and the associated publications.
+The notebook creates `data/` and fetches `https://ndownloader.figshare.com/files/14826437`
+into it (~7 MB) the first time it runs, reusing the local copy thereafter.
+
+### Workbook layout
+
+Four sheets, two per cohort:
+
+| Sheet | Contents |
+|---|---|
+| `Patient data Stanford` | One row per woman: ID, group, age, BMI, race, gravidity, parity |
+| `Proteomic data Stanford` | SomaScan RFU values; rows 0–7 are reagent metadata, measurements start at row 8 |
+| `Patient data Detroit` | As above |
+| `Proteomic data Detroit` | As above |
+
+In the proteomic sheets, row 0 holds SOMAmer reagent IDs, row 2 the target protein name and
+row 5 the gene symbol. Columns 0–2 of the measurement rows hold patient ID, gestational age at
+draw (weeks) and clinical group. Section 2 of the notebook implements this parsing.
+
+The dataset accompanies Ghaemi et al. (2022); the Detroit cohort was originally described in
+Erez et al. (2017). Both are cited in full under References below.
 
 ## How to run
 
