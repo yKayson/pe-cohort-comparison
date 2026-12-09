@@ -66,7 +66,7 @@ The dataset accompanies Ghaemi et al. (2022); the Detroit cohort was originally 
 Erez et al. (2017). Both are cited in full under References below.
 
 ## How to run
-
+### Run from terminal
 ```bash
 git clone https://github.com/ykayson/pe-cohort-comparison.git
 cd pe-cohort-comparison
@@ -80,7 +80,11 @@ pip install -r requirements.txt
 
 jupyter notebook notebooks/PE_cohort_comparison.ipynb
 ```
-
+### Run from notebook UI
+First run the first cell which has 
+```bash
+%pip install openpyxl
+```
 Then run all cells from top to bottom. The notebook is strictly sequential — no cell depends
 on anything defined below it, and nothing needs to be run out of order.
 
