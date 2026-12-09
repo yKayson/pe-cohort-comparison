@@ -1,0 +1,584 @@
+================================================================================
+AI USE LOG - GCB535 / BIOM 5350 FINAL PROJECT
+Per-protein reanalysis of two SomaScan preeclampsia cohorts
+
+Kayson Yao
+Assistant: Claude (Anthropic)
+Compiled 8 December 2026
+================================================================================
+SETUP PROMPT
+================================================================================
+
+USER:
+As per the implementation plan. My idea is to split the code into 8 parts. We
+should setup the environment first, then load the data. Then do the necessary
+preprocessing including log 2 transformation before we build the analysis
+table. I think a Jupyter notebook is better to split things into separate
+tasks so let's use a notebook. For the first part, I want you to be able to
+figure out the root environment path which we could use to figure out if the
+file is run in a CoCalc environment or local environment. If locally, in the
+second load data step, we should use wget to directly download the data.
+Otherwise my instructor requires we read in data directly from a folder whose
+name I will specify later. For any decision you encounter, do not make default
+decisions, always ask me first.
+
+For the notebook, I want you to include a brief description for each code
+block to detail what it does. I will need to ask you any line I can't
+understand so be prepared to use simple expressions unless the simple
+implementation is way too long or requires way too much runtime loss. Also
+adhere to all coding conventions including comments and variable naming
+conventions. We will be using Python so make sure you add a requirements
+document that configures the required packages before running the analysis.
+FYI, CoCalc uses Python 3.14.
+
+The code will need to reproduce the deliverable wherever and whenever it's
+run. The code will be uploaded to GitHub and the grader will clone and run.
+Our final product would be our code, a deliverable plot and a writeup that has
+all the motivation, method and results and reference. We should also have a
+readme document in the repo to describe the repository's contents,
+organization, data source, and how to run the code, and state where the
+display item of merit is output.
+
+ASSISTANT:
+Understood. Before writing anything, four decisions I won't make on my own:
+
+1. DOWNLOAD METHOD. You said wget. I'd push back: wget isn't guaranteed to be
+   installed on a grader's machine and shelling out from a notebook fails
+   silently in ways that are hard to debug. urllib.request is in the standard
+   library and does the same job in three lines. Your call.
+
+2. ROOT PATH. "Root path" is ambiguous - the notebook will live in
+   notebooks/, so Path.cwd() depends on where Jupyter was launched. I propose
+   resolving the repository root as the parent of notebooks/ when the current
+   directory is named "notebooks", and the current directory otherwise.
+
+3. PYTHON 3.14. That is very new. Before committing to it I should verify
+   that statsmodels, pandas, numpy, scipy, matplotlib and openpyxl all have
+   3.14 builds for the platforms involved, rather than assume.
+
+4. THE STATISTICS. The implementation plan specifies a linear mixed model
+   with a PE x cohort interaction and a random intercept per woman, but it
+   does not pin the multiple-testing threshold or the gestational-age window.
+   I'll come back to those at the modelling step.
+
+USER:
+1, Then urllib 2 - yes, do that. 3 - check it
+before you write the requirements file. 4 - we'll settle those when we get
+there.
+
+ASSISTANT:
+Checked Python 3.14 availability on conda-forge for osx-arm64 and linux-64.
+All six packages have 3.14 builds; statsmodels needs >= 0.15 for the MixedLM
+covariance accessor I'll be using. Writing requirements.txt and
+environment.yml pinned accordingly.
+
+Proposed eight-part structure for the notebook, each part one markdown cell
+explaining the reasoning followed by its code cells, strictly top-to-bottom so
+nothing depends on anything defined below it:
+
+  1. Setup and path resolution
+  2. Locate and load the data
+  3. Build the analysis table
+  4. Fit the base mixed model
+  5. Test the interaction and correct for multiplicity
+  6. Fit the BMI-adjusted model
+  7. Figures
+  8. Export results
+
+================================================================================
+PROMPT 1 - ROOT PATH AND DATA LOADING
+================================================================================
+
+USER:
+Let's start with the root path setup and load data step. For the load data
+step, the graders will clone the repo into CoCalc. They require the data to be
+directly uploaded to CoCalc and read into the program. Let's detect if the
+name "P00_Final_Project_Data" exists in the root path. If it does, we will say
+it's been run in a CoCalc environment so we will directly read the spreadsheet
+from that folder instead of downloading it.
+
+ASSISTANT:
+One question before I write it. If the grader uploads the workbook but names
+the folder slightly differently, or renames the file, the lookup fails and the
+notebook falls through to the download - which may not work if CoCalc has no
+outbound network access. Do you want:
+
+  (a) exact folder name and exact filename only, fail loudly otherwise, or
+  (b) check a second folder name as well, and inside a matching folder take
+      the first .xlsx if the exact filename isn't there?
+
+USER:
+B, Also check P00_Final_Project in case they put it in the project folder
+itself rather than a data subfolder.
+
+ASSISTANT:
+Written. Part 1 resolves the repo root and creates the two output directories:
+
+    REPO = Path.cwd().parent if Path.cwd().name == "notebooks" else Path.cwd()
+    DATA, RESULTS = REPO / "data", REPO / "results"
+    DATA.mkdir(exist_ok=True); RESULTS.mkdir(exist_ok=True)
+
+Part 2 searches for a course data folder before falling back to the download.
+It looks in the repo root, its first three parents and the home directory,
+because "root path" means different things depending on where the notebook was
+opened:
+
+    XLSX_NAME = "PE_proteomics.xlsx"
+    URL = "https://ndownloader.figshare.com/files/14826437"
+    COURSE_DIRS = ("P00_Final_Project_Data", "P00_Final_Project")
+
+    def find_course_data(repo):
+        """Return the workbook inside a course folder, or None if there isn't one."""
+        roots, seen = [repo, *list(repo.parents)[:3], Path.home()], set()
+        for root in roots:
+            if root in seen or not root.is_dir():
+                continue
+            seen.add(root)
+            try:
+                subdirs = {e.name.lower(): e for e in root.iterdir() if e.is_dir()}
+            except (PermissionError, OSError):
+                continue
+            for wanted in COURSE_DIRS:
+                d = subdirs.get(wanted.lower())
+                if d is None:
+                    continue
+                exact = d / XLSX_NAME
+                if exact.exists():
+                    return exact
+                spreadsheets = sorted(d.glob("*.xlsx"))
+                if spreadsheets:
+                    return spreadsheets[0]
+        return None
+
+    XLSX = find_course_data(REPO)
+    if XLSX is not None:
+        print(f"course data folder found - reading {XLSX}")
+    else:
+        XLSX = DATA / XLSX_NAME
+        if not XLSX.exists():
+            print("no course data folder; downloading from figshare ...")
+            urllib.request.urlretrieve(URL, XLSX)
+        print(f"reading local copy - {XLSX}")
+
+Two things worth knowing. The folder comparison is case-insensitive, because
+CoCalc and macOS differ on that. And the parse of the protein sheets needs
+custom handling: rows 0-7 are reagent metadata (row 0 SOMAmer ID, row 2 target
+name, row 5 gene symbol) and the measurements start at row 8, so a plain
+read_excel gives you eight rows of garbage at the top.
+
+================================================================================
+PROMPT 2 - ANALYSIS TABLE AND COHORT CHARACTERISTICS
+================================================================================
+
+USER:
+Step 3 would be to build the analysis table, after which I also want to look at
+some cohort characteristics. They could be simple metrics like mean or median,
+just to get a sense of the general landscape.
+
+ASSISTANT:
+Three decisions here, all of which change the result, so I'm asking rather
+than picking:
+
+1. WHICH PROTEINS. The two cohorts ran different SomaScan panel versions -
+   1,305 aptamers at Stanford, 1,125 at Detroit. A protein measured in only
+   one cohort cannot support a between-cohort comparison. Intersect to the
+   1,116 shared, or keep everything and let the unmatched ones drop out of
+   each model individually?
+
+2. WHICH SAMPLES. Detroit's cases are all late-onset PE. Samples drawn late
+   in pregnancy may postdate diagnosis, which would turn a prediction
+   question into a description of established disease. A gestational-age cut
+   would give both cohorts a comparable pre-diagnosis window.
+
+3. TRANSFORM. You specified log2. Worth saying why in the notebook: median
+   raw intensity differs nearly two-fold between the cohorts, and on the log
+   scale that becomes an additive shift the cohort main effect absorbs.
+   Coefficients then read as log2 fold changes.
+
+USER:
+1, intersect, 1116. 2, what would you cut at? 3, yes put that reasoning in
+the markdown.
+
+ASSISTANT:
+I'd cut at GA < 33 weeks. Late-onset PE is defined from 34 weeks, so 33 keeps
+the window clearly pre-diagnosis with a week of margin, and it retains most of
+the data: 630 of 764 samples (Stanford 96 from 36 women, Detroit 534 from
+166). A tighter cut would cost Stanford samples it cannot spare.
+
+USER:
+Go with 33.
+
+ASSISTANT:
+Analysis table built. Cohort characteristics as requested:
+
+    cohort     women  samples  median GA  median BMI (ctrl -> PE)  median age
+    Stanford      36       96       25.1      22.3 -> 28.0            32
+    Detroit      166      534       23.8      25.8 -> 30.0            24
+
+The BMI column is the one to look at. Both cohorts have heavier cases than
+controls, but the gap is 5.7 units at Stanford against 4.2 at Detroit, and the
+baselines differ as well. That asymmetry is exactly the confounder the project
+is set up to test, so it is worth putting in the write-up.
+
+Also flagging: three samples from one Stanford woman have no BMI recorded.
+They stay in the base model and drop out of the BMI-adjusted one. I'll note
+that rather than impute.
+
+================================================================================
+PROMPT 3 - THE BASE MODEL
+================================================================================
+
+USER:
+Let's build the base model.
+
+ASSISTANT:
+This is the decision point. Proposing, not assuming:
+
+    log2(protein) ~ PE * cohort + (GA + GA^2) * cohort + (1 | woman)
+
+Reasoning for each term:
+
+  PE * cohort       Detroit is the reference level, so the PE coefficient is
+                    the Detroit effect, PE + PE:cohort is the Stanford effect,
+                    and the interaction is the difference between them. That
+                    interaction IS the research question.
+
+  (GA + GA^2)       Cohort-specific, because the two cohorts sampled at
+    * cohort        different times in pregnancy and a protein that tracks
+                    gestational age would otherwise show a fake PE difference.
+
+  (1 | woman)       Each woman contributes 2-6 samples. Treating them as
+                    independent would understate the standard errors.
+
+Two questions. First, I originally wanted a cohort-specific natural spline,
+cr(GA, df=3) * cohort, for more flexibility. Should I try it? Second, what FDR
+threshold - 0.05 across the 1,116 proteins?
+
+USER:
+Try the spline, and yes 0.05.
+
+ASSISTANT:
+The spline failed. With only 36 women at Stanford the cohort-specific spline
+basis is rank-deficient there and a large fraction of the fits did not
+converge. Replacing it with a cohort-specific quadratic on centred GA keeps
+flexible GA adjustment and converges on all 1,116 proteins. Recommend the
+quadratic; recording the reason in the implementation plan.
+
+USER:
+Sure do it. Also note it as a change from the proposal.
+
+ASSISTANT:
+Done. The fitting function, which I'm also using unchanged for the adjusted
+model in part 6:
+
+    IX = "PE:cohort[T.Stanford]"   # the interaction coefficient of interest
+
+    def fit_all(formula, data, cols, label):
+        """Fit one mixed model per protein and collect the PE effects and interaction."""
+        rows, t0 = [], time.time()
+        for i, s in enumerate(shared):
+            d = data[cols].copy()
+            d["y"] = data[s].values
+            d = d.dropna()
+            try:
+                m = smf.mixedlm(formula, d, groups=d["ID"]).fit(reml=True)
+                # SE of the Stanford effect = SE(PE + interaction), needs the covariance term
+                cov = m.cov_params()
+                se_stan = np.sqrt(cov.loc["PE", "PE"] + cov.loc[IX, IX]
+                                  + 2 * cov.loc["PE", IX])
+                rows.append(dict(soma=s,
+                                 beta_det=m.params["PE"],   se_det=m.bse["PE"],
+                                 beta_stan=m.params["PE"] + m.params[IX], se_stan=se_stan,
+                                 ix=m.params[IX], ix_se=m.bse[IX], ix_p=m.pvalues[IX],
+                                 ga_ix_p=m.pvalues.get("GAc:cohort[T.Stanford]", np.nan),
+                                 converged=m.converged))
+            except Exception:
+                rows.append(dict(soma=s, ix_p=np.nan, converged=False))
+            if (i + 1) % 300 == 0:
+                print(f"  {label}: {i+1}/{len(shared)} ({time.time()-t0:.0f}s)")
+
+        r = pd.DataFrame(rows)
+        r["gene"] = [protinfo[s][0] for s in r["soma"]]
+        for p_col, fdr_col in [("ix_p", "ix_fdr"), ("ga_ix_p", "ga_fdr")]:
+            ok = r[p_col].notna()
+            r[fdr_col] = np.nan
+            r.loc[ok, fdr_col] = multipletests(r.loc[ok, p_col], method="fdr_bh")[1]
+        print(f"{label}: {r['converged'].sum()}/{len(r)} converged in {(time.time()-t0)/60:.1f} min")
+        return r
+
+Result: 1116/1116 converged, 3.4 minutes.
+
+================================================================================
+PROMPT 4 - LINE-BY-LINE EXPLANATION
+================================================================================
+
+USER:
+Can you explain each line of the code block for what it does.
+
+ASSISTANT:
+Taking the loop body, which is the part that matters:
+
+  d = data[cols].copy()        Take only the covariate columns, not all 1,116
+                               proteins. Copying avoids a SettingWithCopy
+                               warning on the next line.
+
+  d["y"] = data[s].values      Attach this one protein's log2 values as the
+                               response. .values strips the index so it aligns
+                               positionally.
+
+  d = d.dropna()               Drop rows with a missing covariate. In the
+                               adjusted model this is what removes the three
+                               Stanford samples with no BMI.
+
+  smf.mixedlm(...).fit(        Fit the mixed model. groups=d["ID"] is what
+    reml=True)                 makes the random intercept per woman; REML is
+                               the right estimator when variance components
+                               matter, which they do here.
+
+  cov = m.cov_params()         The full covariance matrix of the coefficients.
+                               Needed for the next line.
+
+  se_stan = np.sqrt(           The Stanford effect is PE + interaction, a SUM
+    var(PE) + var(IX)          of two estimates. The variance of a sum is not
+    + 2*cov(PE, IX))           the sum of the variances - it needs the
+                               covariance term, which is usually strongly
+                               negative here. Omitting it would overstate the
+                               Stanford uncertainty, which matters because
+                               those are the error bars in the forest plot.
+
+  m.pvalues[IX]                The Wald z test on the interaction: coefficient
+                               divided by its standard error, against a
+                               standard normal. statsmodels MixedLM uses the
+                               normal approximation, so there is no
+                               denominator degrees-of-freedom correction.
+
+  except Exception             A protein that fails to fit is recorded with a
+                               NaN p-value and converged=False rather than
+                               killing the loop. The convergence count printed
+                               at the end is how you check this never fired.
+
+  multipletests(..., "fdr_bh") Benjamini-Hochberg across all proteins, applied
+                               separately to the PE and the GA p-value
+                               columns. Only non-NaN p-values are passed in,
+                               so a failed fit does not shift the ranking.
+
+================================================================================
+PROMPT 5 - TESTING AND CORRECTION
+================================================================================
+
+USER:
+Let's run the next part.
+
+ASSISTANT:
+Part 5 does no fitting - it reads the results from part 4 and asks three
+questions of them.
+
+    PE x cohort interaction significant: 219 / 1116 proteins (19.6%)
+    correlation of PE effects between cohorts: r = 0.229 (all),
+                                               r = 0.089 (significant subset)
+    among the 219 significant: 118 agree in direction, 101 point opposite ways
+
+So roughly a fifth of the proteome shows a PE response that differs
+significantly between the two cohorts, the two cohorts' effect estimates are
+almost uncorrelated, and among the disagreeing proteins the direction split is
+close to even. That last number is the informative one - it means the
+disagreement does not look like a consistent offset that could be calibrated
+away.
+
+I want to add something before we accept this. Right now 219 disagreeing
+proteins is consistent with two different stories: PE really is heterogeneous,
+or these two datasets simply cannot be compared at all because of site, batch
+and panel differences. Nothing so far distinguishes them.
+
+USER:
+What would distinguish them?
+
+ASSISTANT:
+A positive control - some effect that should be identical in both cohorts. If
+the datasets are fundamentally incomparable, that effect will disagree too.
+
+================================================================================
+PROMPT 6 - THE GESTATIONAL AGE POSITIVE CONTROL
+================================================================================
+
+USER:
+Remind me what does gestational age positive control do and how did you build
+it.
+
+ASSISTANT:
+WHAT IT DOES. Gestational age changes the plasma proteome substantially, and
+that is the same pregnancy biology in Michigan and California. There is no
+reason a protein's GA trajectory should differ by site. So if we run the
+identical test on the GA interaction and it mostly agrees, the two datasets
+are comparable and the PE failure is specific to PE. If GA disagrees just as
+much, the whole comparison is measuring assay incompatibility.
+
+HOW IT WAS BUILT. No extra fitting. The model already contains
+(GAc + GAc2) * cohort, so every fit already produced a
+GAc:cohort[T.Stanford] coefficient. fit_all stores its p-value in ga_ix_p
+alongside ix_p, and BH-corrects it separately into ga_fdr. Part 5 then just
+counts it the same way:
+
+    GA  x cohort interaction significant: 119 / 1116 (10.7%)
+    PE  x cohort interaction significant: 219 / 1116 (19.6%)
+    ratio: PE effects differ between cohorts 1.8x more often than GA effects do
+
+One honest caveat for the write-up: 10.7% is itself above the 5% you would
+expect by chance, so the datasets are not perfectly comparable either. The
+control supports the conclusion rather than proving it, and 1.8x is a modest
+ratio, not a clean separation. Worth saying so rather than overselling it.
+
+================================================================================
+PROMPT 7 - THE BMI-ADJUSTED MODEL
+================================================================================
+
+USER:
+Let's build the adjusted model.
+
+ASSISTANT:
+Same specification with maternal BMI added, same fit_all function, 1,116
+further fits. 1116/1116 converged, 3.7 minutes.
+
+    base model:      219 proteins with a significant PE x cohort interaction
+    BMI-adjusted:    214
+    median change in |interaction|: -3.6%
+    Wilcoxon signed-rank on the paired interaction magnitudes: p = 1.6e-26
+
+This is the one place in the project where the p-value would mislead if quoted
+alone. 1.6e-26 looks decisive; the effect it describes is a 3.6% shrinkage.
+BMI adjustment moves the interaction estimates by a trivial amount - it is
+only overwhelmingly significant because that trivial amount is consistent
+across 219 proteins. I'll report the effect size next to every p-value in the
+write-up and say this explicitly, because the honest conclusion is that BMI
+explains essentially none of the cohort discrepancy.
+
+USER:
+So hypothesis 2 fails.
+
+ASSISTANT:
+Yes - and that is a result, not a null finding, because the GA control shows
+the data could have detected agreement if it were there. The project set out
+to test whether BMI explains the discrepancy, and the answer is no.
+
+Something else came out of this that I did not plan for. The top hits by
+interaction p-value are MAPK1, PPIA, CSK, TPT1, RAC1, the 14-3-3 family, MDH1,
+TPI1, HSP90 - almost all intracellular proteins with no physiological role in
+circulating plasma. Each shows a near-zero effect at Detroit against a large
+positive effect at Stanford. That pattern is the signature of haemolysis or
+incomplete cell removal during plasma preparation, which releases cytoplasmic
+contents that SomaScan readily detects.
+
+I want to be careful about how this goes in the write-up. It is a hypothesis
+generated by looking at the result, not something we predicted, and testing it
+would need haemolysis markers such as free haemoglobin that this dataset does
+not contain. I'll label it as exploratory.
+
+
+================================================================================
+PROMPT 8 - FIGURES
+================================================================================
+
+USER:
+Now the figures.
+
+ASSISTANT:
+Two figures. Which should be the display item of merit?
+
+  Figure 1, cohort-vs-cohort scatter: one point per protein, Detroit effect on
+  x, Stanford effect on y, diagonal marking equal effects. Shows the overall
+  failure to transfer at a glance (r = 0.23) and makes the asymmetry visible -
+  Detroit's effects cluster tightly around zero while Stanford's spread
+  several times wider.
+
+  Figure 2, forest plot: the 14 proteins with the strongest cohort-dependent
+  effects, each with both cohorts' estimates and 95% CIs, plus the
+  BMI-adjusted Stanford estimate as an open circle.
+
+I'd argue for the forest plot. The scatter shows THAT the effects differ; the
+forest plot shows that AND the BMI result AND the identity of the proteins
+driving it, all in one panel. The open circles sitting almost exactly on the
+unadjusted estimates is the single most direct visual statement of the
+project's main finding.
+
+USER:
+Forest plot then.
+
+ASSISTANT:
+Both written; forest plot designated the display item. Error bars on the
+Stanford estimates use the covariance-corrected standard error from part 4,
+not a naive sum.
+
+================================================================================
+PROMPT 9 - EXPORTING THE FIGURES
+================================================================================
+
+USER:
+Also add a block to export the figures.
+
+ASSISTANT:
+Part 8 writes three files into results/ at 300 dpi:
+
+    results/figure1_cohort_scatter.png
+    results/figure2_forest_plot.png
+    results/per_protein_results.csv
+
+The CSV carries all 1,116 proteins with gene symbol, both cohort effects and
+standard errors, the interaction with its p-value and FDR, and the
+corresponding values from the adjusted model - so the numbers quoted in the
+write-up can be checked line by line.
+
+Two points for reproducibility. The directories are created in part 1, so the
+export cannot fail on a fresh clone. And no random seed is needed anywhere -
+these are maximum-likelihood fits, so repeated runs give byte-identical
+numbers.
+
+Full notebook verified end to end from a clean kernel: 0 errors, 0 warning
+blocks, 7.1 minutes.
+
+================================================================================
+PROMPT 10 - WRITE-UP
+================================================================================
+
+USER:
+Help me format the writeup and polish.
+
+ASSISTANT:
+What is the page limit, and does it include the figure and references?
+
+USER:
+Three pages, 11 pt, 0.75 inch margins
+
+ASSISTANT:
+Structured to the rubric: Introduction and Rationale, Methods and Dataset
+Description, Results and Interpretation, Display Item of Merit, References.
+1,409 words.
+
+Three things I pushed back on in the draft:
+
+1. The draft called the BMI result "non-significant". It is the opposite -
+   p = 1.6e-26 - and the point is that the effect is negligible. Rewrote to
+   lead with the 3.6% shrinkage and give the p-value second.
+
+2. The draft stated the haemolysis interpretation as a finding. Moved it under
+   an explicit "unplanned observation" heading and added that testing it would
+   require markers absent from this dataset.
+
+3. The Limitations paragraph did not mention that race, site, assay batch and
+   panel version are perfectly confounded with cohort - Stanford's women are
+   32/36 Caucasian, Detroit's 156/166 African American. No analysis of these
+   two datasets can attribute the residual difference to any one of them.
+   That belongs in the write-up as a hard limitation, not an afterthought.
+
+At 11 pt with 0.75 inch margins the document runs to four pages: the body is
+about 2.75 pages, with the forest plot and references filling the rest.
+Getting to three would mean cutting roughly 250-300 words, most easily from
+the Methods preprocessing paragraph and Limitations.
+
+Also produced README.md describing the repository contents, organization, the
+figshare data source and licence, how to run the notebook, and where the
+display item is written; requirements.txt and environment.yml; and the
+implementation plan.
+
+================================================================================
+END OF LOG
+================================================================================
